@@ -1084,9 +1084,8 @@
 
 
 /*
- * Companion k userscriptu "Telegram Media Downloader" (https://greasyfork.org/scripts/446342).
- * Ten musí být nainstalovaný a přidává tlačítko stažení do prohlížeče médií.
- * Tento skript otevírá média v chatu, kliká na tlačítko stažení a zase je zavírá.
+ * Hromadná část: otevírá média v chatu, kliká na tlačítko stažení a zase je zavírá.
+ * Stahování zajišťuje media downloader výše ve stejném souboru.
  * Jen pro Telegram WebK (web.telegram.org/k/).
  */
 (() => {
@@ -1139,12 +1138,16 @@
     const el = document.querySelector(".media-viewer-whole");
     return el && el.getBoundingClientRect().width > 0 ? el : null;
   };
-  const mediaIn = (bubble) => {
-    if (bubble.classList.contains("service")) return null;
-    if (bubble.querySelector(".sticker, .emoji, .video-round")) return null;
-    const media = bubble.querySelector('img.thumbnail, video, a[href*="?download"]');
-    return media && media.closest(".bubble") === bubble ? media : null;
+  // Vrací všechna média jednoho příspěvku (album jich má víc).
+  const mediaElements = (bubble) => {
+    if (bubble.classList.contains("service")) return [];
+    return [...bubble.querySelectorAll("img.thumbnail, video")].filter((media) =>
+      media.closest(".bubble") === bubble &&
+      !media.closest(".reply, .replies, .reply-media, .media-viewer-whole, .sticker, .emoji, .video-round")
+    );
   };
+  const taskCount = () =>
+    document.querySelectorAll("#tel-downloader-progress-bar-container .tel-task").length;
   const bubbleId = (bubble) => bubble.getAttribute("data-mid") || bubble.dataset?.mid || "";
   const downloadButton = () => {
     const v = viewer();
@@ -1161,7 +1164,8 @@
   const scrollContainer = () =>
     document.querySelector("#column-center .bubbles.scrollable-y") ||
     document.querySelector("#column-center .scrollable-y") ||
-    document.querySelector(".bubbles.scrollable-y");
+    document.querySelector(".bubbles.scrollable-y") ||
+    document.querySelector("#column-center .bubbles");
 
   // ---------- témata fóra (vlevo nahoře v chatu) ----------
   const topicItemSelector = ".topics .topic-list .chatlist-chat, .forum-tabs .menu-horizontal-div-item";
@@ -1281,7 +1285,7 @@
   const decorateBubbles = () => {
     if (!selectModeBox.checked) return;
     for (const bubble of chatRoot()?.querySelectorAll(".bubble") || []) {
-      if (!mediaIn(bubble)) continue;
+      if (!mediaElements(bubble).length) continue;
       const mid = bubbleId(bubble);
       if (!mid || bubble.querySelector(":scope > .tgb-select")) continue;
       const checkbox = document.createElement("input");
@@ -1304,9 +1308,7 @@
     decorationTimer = setTimeout(() => { decorationTimer = null; decorateBubbles(); }, 250);
   };
   const decorationObserver = new MutationObserver(scheduleDecoration);
-  let selectMode = false;
   const setSelectMode = (on) => {
-    selectMode = on;
     selectionRow.hidden = !on;
     if (on) {
       decorateBubbles();
@@ -1375,34 +1377,38 @@
         if (mid && done.has(mid)) continue;
         if (manual && (!mid || !selected.has(mid))) continue;
 
-        const media = mediaIn(bubble);
-        if (!media) continue;
+        const medias = mediaElements(bubble);
+        if (!medias.length) continue;
 
-        count++;
-        lastActivity = Date.now();
-        setStatus(`Stahuji položku ${count}…`);
-        media.click();
+        let allOk = true;
+        for (const media of medias) {
+          if (state.stop || count >= CONFIG.maxItems) { allOk = false; break; }
+          count++;
+          lastActivity = Date.now();
+          setStatus(`Stahuji položku ${count}…`);
+          media.click();
 
-        const opened = await waitFor(viewer, CONFIG.viewerTimeoutMs);
-        let clicked = false;
-        if (opened) {
-          const button = await waitFor(downloadButton, CONFIG.buttonTimeoutMs);
-          if (button) {
-            button.click();
-            clicked = true;
-            await sleep(600);
+          const opened = await waitFor(viewer, CONFIG.viewerTimeoutMs);
+          let clicked = false;
+          if (opened) {
+            const button = await waitFor(downloadButton, CONFIG.buttonTimeoutMs);
+            if (button) {
+              const tasksBefore = taskCount();
+              button.click();
+              clicked = true;
+              // počkat, než downloader úlohu převezme, aby zavření prohlížeče neztratilo adresu média
+              await waitFor(() => taskCount() > tasksBefore, 5000);
+            }
+            await closeViewer();
           }
-          await closeViewer();
-        }
 
-        if (clicked) {
-          state.done++;
-          if (mid) { done.add(mid); saveDone(done); }
-        } else {
-          state.failed++;
+          if (clicked) state.done++;
+          else { state.failed++; allOk = false; }
+          updateCounters();
+          await sleep(CONFIG.itemDelayMs);
         }
-        updateCounters();
-        await sleep(CONFIG.itemDelayMs);
+        // příspěvek se označí jako hotový až když se stáhla všechna jeho média
+        if (allOk && mid) { done.add(mid); saveDone(done); }
       }
 
       if (manual && allSelectedDone(done)) return;
@@ -1435,11 +1441,7 @@
   const run = async () => {
     if (state.running) return;
     if (!chatRoot()) { setStatus("Není otevřený žádný chat."); return; }
-    if (selectModeBox.checked && selected.size === 0) { setStatus("Nejsi vybraný žádný příspěvek."); return; }
-    if (!document.querySelector("button.tel-download, ._tel_download_button_pinned_container")) {
-      setStatus("Chybí rozšíření Telegram Media Downloader. Nainstaluj ho a zkus to znovu.");
-      return;
-    }
+    if (selectModeBox.checked && selected.size === 0) { setStatus("Není vybrán žádný příspěvek."); return; }
 
     state.running = true; state.stop = false; state.done = 0; state.failed = 0;
     startButton.disabled = true; stopButton.disabled = false; resetButton.disabled = true;
