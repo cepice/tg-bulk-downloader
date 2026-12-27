@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Telegram Media Downloader + Bulk (WebK)
 // @namespace    https://github.com/cepice/tg-bulk-downloader
-// @version      1.0
+// @version      1.0.1
 // @description  Stahuje média z Telegram WebK včetně chatů, kde je stahování zakázané, a umí hromadné stahování celé skupiny nebo vybraných příspěvků.
 // @author       cepice (bulk část); media downloader © Nestor Qin (https://github.com/Neet-Nestor/Telegram-Media-Downloader)
 // @license      GNU GPLv3
@@ -1118,12 +1118,29 @@
   };
   const doneKey = () => "tgb-done:" + chatIdentityKey();
   const selectionKey = () => "tgb-sel:" + chatIdentityKey();
+  const storageWarning = document.createElement("div");
+  storageWarning.setAttribute("role", "alert");
+  const unreadable = new Set();
   const readSet = (key) => {
-    try { return new Set(JSON.parse(localStorage.getItem(key) || "[]")); }
-    catch { return new Set(); }
+    try {
+      const raw = localStorage.getItem(key);
+      const values = raw === null ? [] : JSON.parse(raw);
+      if (!Array.isArray(values)) throw new Error("Invalid saved list");
+      unreadable.delete(key);
+      return new Set(values);
+    } catch {
+      unreadable.add(key);
+      storageWarning.textContent = "Historii nebo výběr nelze načíst. Původní záznam zůstane zachován. Stažení se může opakovat.";
+      return new Set();
+    }
   };
   const writeSet = (key, set) => {
-    try { localStorage.setItem(key, JSON.stringify([...set].slice(-8000))); } catch {}
+    if (unreadable.has(key)) return;
+    try {
+      localStorage.setItem(key, JSON.stringify([...set].slice(-8000)));
+    } catch {
+      storageWarning.textContent = "Historii nebo výběr nelze uložit. Zkontrolujte volné místo a oprávnění prohlížeče. Stažení se může opakovat.";
+    }
   };
   const loadDone = () => readSet(doneKey());
   const saveDone = (set) => writeSet(doneKey(), set);
@@ -1242,7 +1259,7 @@
   statusEl.id = "tgb-status";
   const countEl = element("div", "tgb-count");
   countEl.id = "tgb-count";
-  panel.append(titleEl, statusEl, countEl);
+  panel.append(titleEl, statusEl, storageWarning, countEl);
 
   const topicLabelEl = element("label");
   const topicCheckbox = document.createElement("input");
@@ -1482,7 +1499,13 @@
     try {
       localStorage.removeItem(doneKey());
       localStorage.removeItem(selectionKey());
-    } catch {}
+    } catch {
+      storageWarning.textContent = "Historii nebo výběr se nepodařilo úplně smazat.";
+      return;
+    }
+    unreadable.delete(doneKey());
+    unreadable.delete(selectionKey());
+    storageWarning.textContent = "";
     selected.clear();
     updateSelectionCount();
     document.querySelectorAll(".tgb-select").forEach((checkbox) => { checkbox.checked = false; });
